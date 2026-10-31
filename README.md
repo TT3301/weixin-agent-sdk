@@ -4,6 +4,28 @@
 
 微信 AI Agent 桥接框架 —— 通过简单的 Agent 接口，将任意 AI 后端接入微信。
 
+## 个人部署速查（Claude Code / agy）
+
+> 自用笔记，供在其它设备重装时照做；完整步骤、launchd 常驻和排错见 [docs/personal-install.md](docs/personal-install.md)。
+
+**Claude Code**（先确保命令行版已登录，桌面 App 的登录状态不共用）：
+
+```bash
+claude auth status                        # 看到 "loggedIn": true 即可
+claude auth login                         # 未登录时执行，否则微信无回复、日志报 Authentication required
+npx weixin-acp claude-code                # 首次输入 y 安装，微信扫终端二维码
+```
+
+**Antigravity CLI（agy）**：agy 没有 `acp` 子命令，用 [`examples/agy-bridge`](examples/agy-bridge)：
+
+```bash
+ln -s ~/.agents/skills ~/.gemini/config/skills   # 可选：让 agy 读到自己的技能
+cd examples/agy-bridge && npm install
+AGY_CWD=$HOME node index.mjs                     # 首次扫码，之后自动复用登录
+```
+
+同一个微信账号同一时间只能跑一个桥接；登录信息存在 `~/.openclaw/openclaw-weixin/`，不依赖也不需要升级 OpenClaw。
+
 ## 项目结构
 
 ```
@@ -11,6 +33,10 @@ packages/
   sdk/                  weixin-agent-sdk —— 微信桥接 SDK
   weixin-acp/           ACP (Agent Client Protocol) 适配器
   example-openai/       基于 OpenAI 的示例
+examples/
+  agy-bridge/           Antigravity CLI (agy) 桥接示例（不在 pnpm workspace 内）
+docs/
+  personal-install.md   个人部署笔记
 ```
 
 ## 通过 ACP 接入 Claude Code, Codex, kimi-cli 等 Agent

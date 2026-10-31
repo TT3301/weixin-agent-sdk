@@ -1,0 +1,9 @@
+{
+  "name": "weixin-agy-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WeChat + Antigravity CLI (agy) bridge based on weixin-agent-sdk",
+  "type": "module",
+  "scripts": { "start": "node index.mjs" },
+  "dependencies": { "weixin-agent-sdk": "^0.5.0" }
+}

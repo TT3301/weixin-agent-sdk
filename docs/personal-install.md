@@ -1,0 +1,144 @@
+# 个人部署笔记：在新设备上接入 Claude Code / agy
+
+> 仅供自己在其它设备上重装时照着做，在 macOS 上实测过。不涉及升级 OpenClaw。
+
+## 0. 通用前提
+
+- Node.js >= 22（`node -v` 检查）。
+- 微信登录信息保存在 `~/.openclaw/openclaw-weixin/accounts/`，和 OpenClaw 自己的配置文件互不影响，也不需要升级 OpenClaw。可用环境变量 `OPENCLAW_STATE_DIR` 改位置。
+- **同一个微信账号同一时间只能跑一个桥接**。从 Claude Code 切到 agy 前，先停掉前一个。
+- 走的是非官方接口，建议用小号。
+- 桥接进程必须一直运行。关终端、退出启动它的 App、休眠、断网都会断。要常驻见第 3 节。
+
+## 1. Claude Code（无需写代码）
+
+1. 确认**命令行版** Claude Code 已登录。桌面 App 的登录状态不共用，不登录会在微信里无回复，日志报 `Authentication required`。
+   ```bash
+   claude auth status          # 看 "loggedIn": true
+   claude auth login           # 没登录就执行，浏览器里授权
+   ```
+2. 启动并扫码：
+   ```bash
+   npx weixin-acp claude-code
+   ```
+   首次会问 `Ok to proceed? (y)`，输入 y；安装依赖要一两分钟，之后终端显示二维码，用微信扫。
+3. 验证：
+   - 终端出现 `✅ 与微信连接成功！`、`monitor started`。
+   - 微信里发一句话，日志出现 `[acp] prompt: "..."`，并收到回复。
+4. 注意：
+   - 日志里能看到 `permission: auto-approved`，即微信里的指令会自动批准 Claude Code 的工具权限，只让自己的号能对话。
+   - Claude 的工作目录是启动命令时所在目录。
+   - 重启后用保存的登录信息，不用重新扫码。登录过期时执行 `npx weixin-acp login`。
+
+## 2. Antigravity CLI（agy）
+
+agy 没有 `acp` 子命令，不能用 `weixin-acp`，用 `examples/agy-bridge`（基于 `agy --print --output-format json`）。
+
+### 2.1 前置
+
+```bash
+agy --version
+agy models                  # 查看可用模型 ID
+```
+
+- 让 agy 能读到自己的技能（`~/.agents/skills`）：
+  ```bash
+  ln -s ~/.agents/skills ~/.gemini/config/skills
+  ```
+  如果 `~/.gemini/config/skills` 已是真实目录，先改名备份再建链接，不要直接覆盖。
+- 无头模式（`--print`）下遇到不在白名单的命令会被自动拒绝，微信里会提示 `RunCommand`。解决：把命令加进 `~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow`，或给桥接加 `--dangerously-skip-permissions`（agy 将自动批准所有操作，慎用）。
+
+### 2.2 安装
+
+```bash
+git clone https://github.com/TT3301/weixin-agent-sdk.git
+cd weixin-agent-sdk/examples/agy-bridge
+npm install
+
+# 可选：读取老式 .xls 需要（.doc 用 macOS 自带 textutil）
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+AGY_CWD=$HOME node index.mjs     # 首次会显示二维码，用微信扫
+```
+
+扫码成功后，微信里发一条消息，终端出现 `[agy] SUCCESS ...` 即接通。之后启动会自动复用登录（`isLoggedIn()`），不再扫码。
+
+### 2.3 环境变量
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `AGY_BIN` | `agy` | agy 可执行文件 |
+| `AGY_CWD` | 当前目录 | agy 的工作目录 |
+| `AGY_MODEL` | `gemini-3.8-flash-medium` | 模型 ID，`agy models` 可查 |
+| `AGY_TIMEOUT` | `300s` | 单次回答最长等待 |
+
+### 2.4 功能与用法
+
+- **多轮对话**：按微信用户保存 agy 的 `conversation_id`（`sessions.json`），重启后延续上下文。
+- **发文件到微信**：
+  - 微信里发 `/send /绝对路径/文件`，不经过 agy，直接发回。
+  - 或对 agy 说"把某文件发给我"，它在回复里写 `[[SEND:路径]]`，桥接会发出。
+  - agy 生成的图片、视频、音频若保存到 `outputs/`，桥接自动发出；音频按文件发送。
+- **收到附件**：SDK 把附件存成无后缀 `.bin`。桥接会复制到 `inbox/`，保留原文件名或按 mime/文件头补后缀，再把路径交给 agy 读取（图片、PDF、docx、csv、json、txt、zip 实测可读）。
+- **老格式**：`.xls` 用 `xlrd` 转文本，`.doc/.rtf/.odt` 用 `textutil` 转文本，再交给 agy，避免触发被拒绝的命令。
+- **出错**：agy 返回错误时自动重试最多两次，仍失败就把错误原因发到微信。
+
+未验证：语音附件、`.ppt`、视频/音频生成。
+
+## 3. 常驻运行（macOS launchd）
+
+保存为 `~/Library/LaunchAgents/com.example.weixin-agy-bridge.plist`，把 `/ABS/...` 换成实际绝对路径（`which node` 查 node 路径）：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.weixin-agy-bridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/ABS/PATH/weixin-agent-sdk/examples/agy-bridge/index.mjs</string>
+  </array>
+  <key>WorkingDirectory</key><string>/ABS/PATH/weixin-agent-sdk/examples/agy-bridge</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>AGY_CWD</key><string>/ABS/WORK/DIR</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/weixin-agy-bridge.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/weixin-agy-bridge.log</string>
+</dict>
+</plist>
+```
+
+**先在终端手动跑一次 `node index.mjs` 完成扫码**，再加载服务（launchd 里无法扫码）：
+
+```bash
+plutil -lint ~/Library/LaunchAgents/com.example.weixin-agy-bridge.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.weixin-agy-bridge.plist
+launchctl list | grep weixin-agy                       # 第一列是进程号即在运行
+tail -f ~/Library/Logs/weixin-agy-bridge.log
+
+launchctl kickstart -k gui/$(id -u)/com.example.weixin-agy-bridge   # 重启（只改了 index.mjs）
+launchctl bootout gui/$(id -u)/com.example.weixin-agy-bridge        # 停止并卸载
+```
+
+- 它是用户级 LaunchAgent：登录桌面后才会启动。开机后要自动运行，需开启自动登录。
+- 改了 plist 要先 `bootout` 再 `bootstrap`。
+- 脚本或工作目录在外置硬盘上时，开机时硬盘没挂载会启动失败，之后每 30 秒自动重试。
+- 日志出现 `session expired (errcode -14)` 表示微信登录失效：先 `bootout`，手动 `node index.mjs` 重新扫码，再 `bootstrap`。
+
+## 4. 排错速查
+
+| 现象 | 原因 / 处理 |
+|------|-------------|
+| 微信无回复，日志 `Authentication required` | 命令行版 Claude Code 未登录：`claude auth login` |
+| 微信提示 `agy 有操作被拒绝：RunCommand` | 无头模式拒绝了不在白名单的命令，见 2.1 |
+| 日志 `API error ... EOF` | agy 访问后端的偶发网络错误，桥接会自动重试 |
+| 每次启动都要扫码 | SDK 的 `login()` 不复用登录，应写 `if (!isLoggedIn()) await login()`（示例已包含） |
+| 日志里耗时越来越大 | `duration_seconds` 是整个 agy 会话的累计耗时，不是单条耗时 |
+| agy 看不到自己的技能 | 缺 `~/.gemini/config/skills` 软链接，见 2.1 |

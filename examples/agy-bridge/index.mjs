@@ -1,0 +1,140 @@
+import { execFile } from "node:child_process";
+import { readFile, writeFile, stat, readdir, mkdir } from "node:fs/promises";
+import { extname, basename, resolve, join } from "node:path";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { saveAttachment, convertForAgy } from "./attach.mjs";
+import { isLoggedIn, login, start } from "weixin-agent-sdk";
+
+const AGY = process.env.AGY_BIN ?? "agy";
+const CWD = process.env.AGY_CWD ?? process.cwd();
+const MODEL = process.env.AGY_MODEL ?? "gemini-3.8-flash-medium";
+const TIMEOUT = process.env.AGY_TIMEOUT ?? "300s";
+const OUT_DIR = fileURLToPath(new URL("./outputs/", import.meta.url));
+await mkdir(OUT_DIR, { recursive: true });
+const IN_DIR = fileURLToPath(new URL("./inbox/", import.meta.url));
+const STATE_FILE = new URL("./sessions.json", import.meta.url);
+
+// 微信用户 -> agy conversation_id，重启后保持多轮上下文
+let sessions = {};
+try { sessions = JSON.parse(await readFile(STATE_FILE, "utf8")); } catch {}
+
+const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
+const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".webm"]);
+
+async function fileMedia(raw) {
+  const path = resolve(raw.trim().replace(/^~(?=\/|$)/, homedir()));
+  const st = await stat(path);
+  if (!st.isFile()) throw new Error(`不是文件：${path}`);
+  const ext = extname(path).toLowerCase();
+  const type = IMAGE_EXT.has(ext) ? "image" : VIDEO_EXT.has(ext) ? "video" : "file";
+  return { type, url: path, fileName: basename(path) };
+}
+
+async function snapshotOutputs() {
+  const snap = new Map();
+  for (const name of await readdir(OUT_DIR).catch(() => [])) {
+    const st = await stat(join(OUT_DIR, name)).catch(() => null);
+    if (st?.isFile()) snap.set(name, st.mtimeMs);
+  }
+  return snap;
+}
+
+let bot;
+const queues = new Map(); // 同一用户的消息串行处理
+
+const HINT = `[系统提示：你正通过微信与用户对话。
+1. 用户要你把本地文件发给他时，在回复里单独写 [[SEND:文件绝对路径]]，可写多个。
+2. 你生成的图片、视频、音频等文件，请保存到 ${OUT_DIR} 目录下（用有意义的英文文件名），桥接程序会自动把新文件发到微信。
+3. 用户发来的图片、语音等附件，会以本地路径给出，请直接读取并处理（包括 OCR、转写）。]`;
+
+function runAgy(text, conversationId) {
+  const prompt = conversationId ? text : `${HINT}\n\n${text}`;
+  const args = ["-p", prompt, "--model", MODEL, "--output-format", "json", "--print-timeout", TIMEOUT];
+  if (conversationId) args.push("--conversation", conversationId);
+  return new Promise((resolve, reject) => {
+    execFile(AGY, args, { cwd: CWD, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      try {
+        resolve(JSON.parse(stdout));
+      } catch {
+        console.error("[agy] 无法解析输出:", (err?.message ?? "").slice(0, 500), "stderr:", (stderr ?? "").slice(0, 1000), "stdout:", (stdout ?? "").slice(0, 500));
+        reject(new Error(err?.message ?? stderr ?? "agy 无有效输出"));
+      }
+    });
+  });
+}
+
+const agent = {
+  chat(req) {
+    const id = req.conversationId;
+    const job = (queues.get(id) ?? Promise.resolve()).then(async () => {
+      let text = req.text?.trim() ?? "";
+      if (req.media) {
+        const m = req.media;
+        const label = { image: "图片", audio: "语音", video: "视频", file: "文件" }[m.type] ?? "附件";
+        const name = m.fileName ? `，文件名：${m.fileName}` : "";
+        let path = m.filePath;
+        try { path = await saveAttachment(m, IN_DIR); } catch (e) { console.error("[attach] 保存失败，使用临时路径:", e.message); }
+        const converted = await convertForAgy(path);
+        const extra = converted ? `\n[该文件格式 agy 无法直接解析，已转换为纯文本（制表符分隔），请直接读取这个文本文件：${converted}]` : "";
+        text = `${text || `请查看这个${label}并说明内容。`}\n\n[用户通过微信发来一个${label}，本地路径：${path}（${m.mimeType ?? "未知类型"}${name}），请读取该文件后回答。]${extra}`;
+      }
+      if (!text) return { text: "收到空消息" };
+      const send = req.text?.trim().match(/^\/send\s+(.+)$/s);
+      if (send) {
+        try {
+          return { media: await fileMedia(send[1]) };
+        } catch (e) {
+          return { text: `发送失败：${e.message}` };
+        }
+      }
+      try {
+        const before = await snapshotOutputs();
+        let out = await runAgy(text, sessions[id]);
+        for (let retry = 0; retry < 2 && out.status !== "SUCCESS" && !out.response?.trim(); retry++) {
+          console.error("[agy] 非成功返回，重试:", JSON.stringify(out).slice(0, 1000));
+          await new Promise((r) => setTimeout(r, 3000));
+          out = await runAgy(text, sessions[id] ?? out.conversation_id);
+        }
+        const after = await snapshotOutputs();
+        const fresh = [...after].filter(([n, t]) => before.get(n) !== t).map(([n]) => join(OUT_DIR, n));
+        if (out.conversation_id && sessions[id] !== out.conversation_id) {
+          sessions[id] = out.conversation_id;
+          await writeFile(STATE_FILE, JSON.stringify(sessions, null, 2));
+        }
+        console.log(`[agy] ${out.status} ${out.duration_seconds?.toFixed(1)}s conv=${out.conversation_id}${out.error ? ` error=${out.error.slice(0, 300)}` : ""}`);
+        // agy 回复里的 [[SEND:/路径]] 标记 -> 作为文件发出
+        const paths = [];
+        const reply = (out.response ?? "")
+          .replace(/\[\[SEND:([^\]]+)\]\]/g, (_, p) => (paths.push(p), ""))
+          .trim();
+        const medias = [];
+        const notes = [];
+        const seen = new Set();
+        for (const p of [...paths, ...fresh]) {
+          const key = resolve(p.trim());
+          if (seen.has(key)) continue;
+          seen.add(key);
+          try { medias.push(await fileMedia(p)); } catch (e) { notes.push(`发送失败：${e.message}`); }
+        }
+        if (out.denied_actions?.length) {
+          const names = [...new Set(out.denied_actions.map((a) => a.display_name ?? a.action))].join("、");
+          notes.push(`（agy 有操作被拒绝：${names}。无头模式下需在 ~/.gemini/antigravity-cli/settings.json 的 permissions.allow 加规则）`);
+        }
+        const body = [reply, ...notes].filter(Boolean).join("\n") || (medias.length ? "" : `agy 出错（${out.status}）：${out.error ?? "无返回内容"}`);
+        // 一条回复只能带一个媒体，多余的主动发送
+        for (const m of medias.slice(1)) await bot.sendMessage({ media: m });
+        return { text: body || undefined, media: medias[0] };
+      } catch (e) {
+        console.error("[agy] error:", e.message);
+        return { text: `agy 出错：${e.message}` };
+      }
+    });
+    queues.set(id, job.catch(() => {}));
+    return job;
+  },
+};
+
+if (!isLoggedIn()) await login();
+bot = start(agent);
+await bot.wait();
