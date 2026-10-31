@@ -71,6 +71,7 @@ AGY_CWD=$HOME node index.mjs     # 首次会显示二维码，用微信扫
 | `AGY_CWD` | 当前目录 | agy 的工作目录 |
 | `AGY_MODEL` | `gemini-3.8-flash-medium` | 模型 ID，`agy models` 可查 |
 | `AGY_TIMEOUT` | `300s` | 单次回答最长等待 |
+| `AGY_RETRY_WAITS` | `5,10,20,30,45` | agy 返回错误且无内容时的重试间隔（秒），逗号分隔，共重试几次就写几项 |
 
 ### 2.4 功能与用法
 
@@ -81,7 +82,7 @@ AGY_CWD=$HOME node index.mjs     # 首次会显示二维码，用微信扫
   - agy 生成的图片、视频、音频若保存到 `outputs/`，桥接自动发出；音频按文件发送。
 - **收到附件**：SDK 把附件存成无后缀 `.bin`。桥接会复制到 `inbox/`，保留原文件名或按 mime/文件头补后缀，再把路径交给 agy 读取（图片、PDF、docx、csv、json、txt、zip 实测可读）。
 - **老格式**：`.xls` 用 `xlrd` 转文本，`.doc/.rtf/.odt` 用 `textutil` 转文本，再交给 agy，避免触发被拒绝的命令。
-- **出错**：agy 返回错误时自动重试最多两次，仍失败就把错误原因发到微信。
+- **出错**：agy 返回错误且没有内容时，按 `AGY_RETRY_WAITS` 退避重试（默认共 5 次、约 110 秒）；仍失败就把错误原因发到微信。重试期间同一用户的后续消息会排队。
 
 未验证：语音附件、`.ppt`、视频/音频生成。
 
@@ -139,6 +140,7 @@ launchctl bootout gui/$(id -u)/com.example.weixin-agy-bridge        # 停止并�
 | 微信无回复，日志 `Authentication required` | 命令行版 Claude Code 未登录：`claude auth login` |
 | 微信提示 `agy 有操作被拒绝：RunCommand` | 无头模式拒绝了不在白名单的命令，见 2.1 |
 | 日志 `API error ... EOF` | agy 访问后端的偶发网络错误，桥接会自动重试 |
+| 微信提示 `authentication failed or timed out`，agy 日志里 `token refresh failed ... oauth2.googleapis.com/token: EOF` | 登录没失效，是令牌（每小时过期）刷新时连 Google 偶发断连；桥接会退避重试，仍失败就稍后重发。看 `~/.gemini/antigravity-cli/log/` 下对应时间的单次运行日志确认 |
 | 每次启动都要扫码 | SDK 的 `login()` 不复用登录，应写 `if (!isLoggedIn()) await login()`（示例已包含） |
 | 日志里耗时越来越大 | `duration_seconds` 是整个 agy 会话的累计耗时，不是单条耗时 |
 | agy 看不到自己的技能 | 缺 `~/.gemini/config/skills` 软链接，见 2.1 |

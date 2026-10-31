@@ -13,6 +13,7 @@ const TIMEOUT = process.env.AGY_TIMEOUT ?? "300s";
 const OUT_DIR = fileURLToPath(new URL("./outputs/", import.meta.url));
 await mkdir(OUT_DIR, { recursive: true });
 const IN_DIR = fileURLToPath(new URL("./inbox/", import.meta.url));
+const RETRY_WAITS_MS = (process.env.AGY_RETRY_WAITS ?? "5,10,20,30,45").split(",").map((n) => Number(n) * 1000);
 const STATE_FILE = new URL("./sessions.json", import.meta.url);
 
 // 微信用户 -> agy conversation_id，重启后保持多轮上下文
@@ -91,9 +92,11 @@ const agent = {
       try {
         const before = await snapshotOutputs();
         let out = await runAgy(text, sessions[id]);
-        for (let retry = 0; retry < 2 && out.status !== "SUCCESS" && !out.response?.trim(); retry++) {
-          console.error("[agy] 非成功返回，重试:", JSON.stringify(out).slice(0, 1000));
-          await new Promise((r) => setTimeout(r, 3000));
+        // 偶发的网络断连（如刷新令牌时 oauth2.googleapis.com EOF）会持续几十秒，按退避间隔重试
+        for (const wait of RETRY_WAITS_MS) {
+          if (out.status === "SUCCESS" || out.response?.trim()) break;
+          console.error(`[agy] 非成功返回，${wait / 1000}s 后重试:`, JSON.stringify(out).slice(0, 600));
+          await new Promise((r) => setTimeout(r, wait));
           out = await runAgy(text, sessions[id] ?? out.conversation_id);
         }
         const after = await snapshotOutputs();
@@ -121,7 +124,7 @@ const agent = {
           const names = [...new Set(out.denied_actions.map((a) => a.display_name ?? a.action))].join("、");
           notes.push(`（agy 有操作被拒绝：${names}。无头模式下需在 ~/.gemini/antigravity-cli/settings.json 的 permissions.allow 加规则）`);
         }
-        const body = [reply, ...notes].filter(Boolean).join("\n") || (medias.length ? "" : `agy 出错（${out.status}）：${out.error ?? "无返回内容"}`);
+        const body = [reply, ...notes].filter(Boolean).join("\n") || (medias.length ? "" : `agy 出错（${out.status}）：${out.error ?? "无返回内容"}${/auth|EOF|network/i.test(out.error ?? "") ? "。多半是连接 Google 服务时网络偶发中断，已自动重试多次，请稍后重发" : ""}`);
         // 一条回复只能带一个媒体，多余的主动发送
         for (const m of medias.slice(1)) await bot.sendMessage({ media: m });
         return { text: body || undefined, media: medias[0] };
