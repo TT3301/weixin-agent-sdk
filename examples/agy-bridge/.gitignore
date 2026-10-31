@@ -3,3 +3,4 @@ node_modules
 inbox
 outputs
 sessions.json
+prefs.json

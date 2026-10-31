@@ -76,6 +76,11 @@ AGY_CWD=$HOME node index.mjs     # 首次会显示二维码，用微信扫
 ### 2.4 功能与用法
 
 - **多轮对话**：按微信用户保存 agy 的 `conversation_id`（`sessions.json`），重启后延续上下文。
+- **斜杠命令**（微信里发 `/help` 查看全部）。agy 的 `--print` 模式只支持一部分官方斜杠命令，所以分三类处理：
+  - 桥接自己实现：`/new`（`/clear` `/reset`）开新对话；`/resume [会话ID]` 查看或切换会话；`/model [名称] [提示]` 查看或切换模型（带提示则只用该模型跑这一条，`default` 恢复默认）；`/effort low|medium|high` 在同系列模型里切换档位；`/add-dir <路径>` 增加工作目录；`/mcp`、`/plugin` 等同 `agy mcp`、`agy plugin` 子命令；`/send <路径>` 发文件。模型和工作目录按微信用户保存在 `prefs.json`。
+  - 直接交给 agy（实测 print 模式可用）：`/agents` `/changelog` `/config` `/credits` `/hooks` `/permissions` `/skills` `/usage`，不影响对话上下文；`/plan` 等工作流命令交给 agy，保留会话上下文（除 `/plan` 外未逐个验证）。
+  - 友好拒绝：TUI 交互命令（`/diff` `/tasks` `/context` `/rewind` `/fork` `/rename` 等）print 模式下不可用。`/logout` 被拦截，因为它会清掉令牌，而无头环境无法重新登录。
+  - 注意：`/effort` 不是调用 `--effort`。实测现有模型里，Gemini、gpt-oss 的档位内置在模型名里，与 `--effort` 冲突；Claude 系列不支持 `--effort`。
 - **发文件到微信**：
   - 微信里发 `/send /绝对路径/文件`，不经过 agy，直接发回。
   - 或对 agy 说"把某文件发给我"，它在回复里写 `[[SEND:路径]]`，桥接会发出。
@@ -142,5 +147,6 @@ launchctl bootout gui/$(id -u)/com.example.weixin-agy-bridge        # 停止并�
 | 日志 `API error ... EOF` | agy 访问后端的偶发网络错误，桥接会自动重试 |
 | 微信提示 `authentication failed or timed out`，agy 日志里 `token refresh failed ... oauth2.googleapis.com/token: EOF` | 登录没失效，是令牌（每小时过期）刷新时连 Google 偶发断连；桥接会退避重试，仍失败就稍后重发。看 `~/.gemini/antigravity-cli/log/` 下对应时间的单次运行日志确认 |
 | 每次启动都要扫码 | SDK 的 `login()` 不复用登录，应写 `if (!isLoggedIn()) await login()`（示例已包含） |
+| 微信里发斜杠命令报 `... is not available in print mode` | agy 的 print 模式不支持该命令；桥接已对常见命令做了处理，其余见 `/help` 的"不可用"列表 |
 | 日志里耗时越来越大 | `duration_seconds` 是整个 agy 会话的累计耗时，不是单条耗时 |
 | agy 看不到自己的技能 | 缺 `~/.gemini/config/skills` 软链接，见 2.1 |

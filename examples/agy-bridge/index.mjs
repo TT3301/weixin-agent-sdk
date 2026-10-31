@@ -4,6 +4,7 @@ import { extname, basename, resolve, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { saveAttachment, convertForAgy } from "./attach.mjs";
+import { createRouter } from "./commands.mjs";
 import { isLoggedIn, login, start } from "weixin-agent-sdk";
 
 const AGY = process.env.AGY_BIN ?? "agy";
@@ -15,10 +16,18 @@ await mkdir(OUT_DIR, { recursive: true });
 const IN_DIR = fileURLToPath(new URL("./inbox/", import.meta.url));
 const RETRY_WAITS_MS = (process.env.AGY_RETRY_WAITS ?? "5,10,20,30,45").split(",").map((n) => Number(n) * 1000);
 const STATE_FILE = new URL("./sessions.json", import.meta.url);
+const PREFS_FILE = new URL("./prefs.json", import.meta.url);
 
 // 微信用户 -> agy conversation_id，重启后保持多轮上下文
 let sessions = {};
 try { sessions = JSON.parse(await readFile(STATE_FILE, "utf8")); } catch {}
+
+// 微信用户 -> { model, addDirs }，由 /model /effort /add-dir 设置
+let prefs = {};
+try { prefs = JSON.parse(await readFile(PREFS_FILE, "utf8")); } catch {}
+const saveSessions = () => writeFile(STATE_FILE, JSON.stringify(sessions, null, 2));
+const savePrefs = () => writeFile(PREFS_FILE, JSON.stringify(prefs, null, 2));
+const route = createRouter({ agyBin: AGY, cwd: CWD, defaultModel: MODEL });
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
 const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".webm"]);
@@ -49,9 +58,11 @@ const HINT = `[系统提示：你正通过微信与用户对话。
 2. 你生成的图片、视频、音频等文件，请保存到 ${OUT_DIR} 目录下（用有意义的英文文件名），桥接程序会自动把新文件发到微信。
 3. 用户发来的图片、语音等附件，会以本地路径给出，请直接读取并处理（包括 OCR、转写）。]`;
 
-function runAgy(text, conversationId) {
-  const prompt = conversationId ? text : `${HINT}\n\n${text}`;
-  const args = ["-p", prompt, "--model", MODEL, "--output-format", "json", "--print-timeout", TIMEOUT];
+function runAgy(text, conversationId, o = {}) {
+  // 斜杠命令必须在提示词开头，不能加系统提示
+  const prompt = conversationId || o.raw ? text : `${HINT}\n\n${text}`;
+  const args = ["-p", prompt, "--model", o.model ?? MODEL, "--output-format", "json", "--print-timeout", TIMEOUT];
+  for (const d of o.addDirs ?? []) args.push("--add-dir", d);
   if (conversationId) args.push("--conversation", conversationId);
   return new Promise((resolve, reject) => {
     execFile(AGY, args, { cwd: CWD, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -70,6 +81,26 @@ const agent = {
     const id = req.conversationId;
     const job = (queues.get(id) ?? Promise.resolve()).then(async () => {
       let text = req.text?.trim() ?? "";
+      // 斜杠命令：agy 的 print 模式只支持一部分，其余由桥接实现或友好拒绝
+      let run = {};
+      if (text.startsWith("/") && !req.media) {
+        let r;
+        try {
+          r = await route(text, { id, sessions, prefs, saveSessions, savePrefs });
+        } catch (e) {
+          console.error("[cmd] 出错:", e.message);
+          return { text: `命令执行出错：${e.message}` };
+        }
+        if (r?.reply !== undefined) return { text: r.reply };
+        if (r?.send) {
+          try {
+            return { media: await fileMedia(r.send) };
+          } catch (e) {
+            return { text: `发送失败：${e.message}` };
+          }
+        }
+        if (r?.run) { text = r.run.text; run = r.run; }
+      }
       if (req.media) {
         const m = req.media;
         const label = { image: "图片", audio: "语音", video: "视频", file: "文件" }[m.type] ?? "附件";
@@ -81,29 +112,23 @@ const agent = {
         text = `${text || `请查看这个${label}并说明内容。`}\n\n[用户通过微信发来一个${label}，本地路径：${path}（${m.mimeType ?? "未知类型"}${name}），请读取该文件后回答。]${extra}`;
       }
       if (!text) return { text: "收到空消息" };
-      const send = req.text?.trim().match(/^\/send\s+(.+)$/s);
-      if (send) {
-        try {
-          return { media: await fileMedia(send[1]) };
-        } catch (e) {
-          return { text: `发送失败：${e.message}` };
-        }
-      }
       try {
         const before = await snapshotOutputs();
-        let out = await runAgy(text, sessions[id]);
+        const conv = run.ephemeral ? undefined : sessions[id];
+        const opts = { model: run.model ?? prefs[id]?.model, addDirs: prefs[id]?.addDirs, raw: run.raw };
+        let out = await runAgy(text, conv, opts);
         // 偶发的网络断连（如刷新令牌时 oauth2.googleapis.com EOF）会持续几十秒，按退避间隔重试
         for (const wait of RETRY_WAITS_MS) {
           if (out.status === "SUCCESS" || out.response?.trim()) break;
           console.error(`[agy] 非成功返回，${wait / 1000}s 后重试:`, JSON.stringify(out).slice(0, 600));
           await new Promise((r) => setTimeout(r, wait));
-          out = await runAgy(text, sessions[id] ?? out.conversation_id);
+          out = await runAgy(text, conv, opts);
         }
         const after = await snapshotOutputs();
         const fresh = [...after].filter(([n, t]) => before.get(n) !== t).map(([n]) => join(OUT_DIR, n));
-        if (out.conversation_id && sessions[id] !== out.conversation_id) {
+        if (!run.ephemeral && out.conversation_id && sessions[id] !== out.conversation_id) {
           sessions[id] = out.conversation_id;
-          await writeFile(STATE_FILE, JSON.stringify(sessions, null, 2));
+          await saveSessions();
         }
         console.log(`[agy] ${out.status} ${out.duration_seconds?.toFixed(1)}s conv=${out.conversation_id}${out.error ? ` error=${out.error.slice(0, 300)}` : ""}`);
         // agy 回复里的 [[SEND:/路径]] 标记 -> 作为文件发出
