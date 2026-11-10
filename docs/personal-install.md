@@ -5,7 +5,7 @@
 ## 0. 通用前提
 
 - Node.js >= 22（`node -v` 检查）。
-- 微信登录信息保存在 `~/.openclaw/openclaw-weixin/accounts/`，和 OpenClaw 自己的配置文件互不影响，也不需要升级 OpenClaw。可用环境变量 `OPENCLAW_STATE_DIR` 改位置。
+- 微信登录信息默认保存在桥接项目自己的 `state/` 目录（`index.mjs` 在加载 SDK 前设置了 `OPENCLAW_STATE_DIR`），不使用 `~/.openclaw`，与 OpenClaw 完全无关，也不需要装或升级 OpenClaw。已显式设置 `OPENCLAW_STATE_DIR` 时以它为准。`state/` 含登录令牌，已在 .gitignore 中，勿提交。SDK 的日志仍写到系统临时目录下的 `openclaw/`（SDK 内写死，仅日志）。
 - **同一个微信账号同一时间只能跑一个桥接**。从 Claude Code 切到 agy 前，先停掉前一个。
 - 走的是非官方接口，建议用小号。
 - 桥接进程必须一直运行。关终端、退出启动它的 App、休眠、断网都会断。要常驻见第 3 节。
@@ -138,6 +138,23 @@ launchctl bootout gui/$(id -u)/com.example.weixin-agy-bridge        # 停止并�
 - 脚本或工作目录在外置硬盘上时，开机时硬盘没挂载会启动失败，之后每 30 秒自动重试。
 - 日志出现 `session expired (errcode -14)` 表示微信登录失效：先 `bootout`，手动 `node index.mjs` 重新扫码，再 `bootstrap`。
 
+## 3b. 常驻运行（Windows 计划任务，已在 Windows 11 实测）
+
+要点：agy 的登录凭据只有在**桌面登录会话**里才读得到。通过 SSH、系统服务或"不管用户是否登录都运行"的任务启动，agy 会报 `authentication failed or timed out`。所以必须用**仅交互**的计划任务（`/IT`）。
+
+1. 部署：把 `index.mjs commands.mjs attach.mjs package.json` 和 `windows/run.cmd run.vbs` 放到 `C:\Users\<用户>\weixin-agy-bridge\`（`run.cmd`、`run.vbs` 里的路径按实际修改），`npm install`。Windows 下 `.xls/.doc` 的预转换（xlrd、textutil）不可用，会跳过，不影响其它格式。
+2. agy 先在本机桌面终端运行 `agy` 完成登录。
+3. 先手动 `node index.mjs` 扫码一次（需要能看到终端的二维码）。若只能远程操作：用同样的 `/IT` 任务运行一个只调用 SDK `login()` 的脚本，把输出重定向到日志文件，从日志里取字符二维码扫码。
+4. 创建登录自启任务（`run.vbs` 用 `wscript //B` 隐藏窗口，不弹 cmd/powershell）：
+
+```bat
+schtasks /Create /TN weixin-agy-bridge /TR "wscript.exe //B C:\Users\<用户>\weixin-agy-bridge\run.vbs" /SC ONLOGON /DELAY 0000:20 /IT /RL LIMITED /F
+schtasks /Run /TN weixin-agy-bridge
+```
+
+5. 日志在 `weixin-agy-bridge\bridge.log`。重启桥接要同时杀掉旧 node 进程（`schtasks /End` 只结束 cmd，不一定带走 node）：按命令行含 `index.mjs` 筛选后 `Stop-Process`，再 `schtasks /Run`。**不要** `taskkill /IM node.exe`，会误杀其它 node 程序。
+6. 开机自启依赖"自动登录"：未开启时，重启后停在登录界面，桥接不会运行。开启方法：运行 `netplwiz`，取消勾选"要使用本计算机，用户必须输入用户名和密码"。
+
 ## 4. 排错速查
 
 | 现象 | 原因 / 处理 |
@@ -150,3 +167,4 @@ launchctl bootout gui/$(id -u)/com.example.weixin-agy-bridge        # 停止并�
 | 微信里发斜杠命令报 `... is not available in print mode` | agy 的 print 模式不支持该命令；桥接已对常见命令做了处理，其余见 `/help` 的"不可用"列表 |
 | 日志里耗时越来越大 | `duration_seconds` 是整个 agy 会话的累计耗时，不是单条耗时 |
 | agy 看不到自己的技能 | 缺 `~/.gemini/config/skills` 软链接，见 2.1 |
+| Windows 上通过 SSH 运行 agy 报 `authentication failed or timed out` | 凭据只在桌面会话可读，改用 3b 的仅交互计划任务 |

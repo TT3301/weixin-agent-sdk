@@ -5,7 +5,11 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { saveAttachment, convertForAgy } from "./attach.mjs";
 import { createRouter } from "./commands.mjs";
-import { isLoggedIn, login, start } from "weixin-agent-sdk";
+
+// SDK 默认把登录状态写到 ~/.openclaw；这里改成项目自己的 state/ 目录，与 OpenClaw 完全无关
+// （必须在加载 SDK 之前设置；已显式设置 OPENCLAW_STATE_DIR 的话尊重它）
+process.env.OPENCLAW_STATE_DIR ||= fileURLToPath(new URL("./state/", import.meta.url));
+const { isLoggedIn, login, start } = await import("weixin-agent-sdk");
 
 const AGY = process.env.AGY_BIN ?? "agy";
 const CWD = process.env.AGY_CWD ?? process.cwd();
