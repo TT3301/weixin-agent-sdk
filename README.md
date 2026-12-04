@@ -4,7 +4,7 @@
 
 微信 AI Agent 桥接框架 —— 通过简单的 Agent 接口，将任意 AI 后端接入微信。
 
-## 个人部署速查（Claude Code / agy）
+## 个人部署速查（Claude Code / agy / DSH）
 
 > 自用笔记，供在其它设备重装时照做；完整步骤、launchd 常驻和排错见 [docs/personal-install.md](docs/personal-install.md)。
 
@@ -24,7 +24,9 @@ cd examples/agy-bridge && npm install
 AGY_CWD=$HOME node index.mjs                     # 首次扫码，之后自动复用登录
 ```
 
-同一个微信账号同一时间只能跑一个桥接；登录信息存在 `~/.openclaw/openclaw-weixin/`，不依赖也不需要升级 OpenClaw。
+**DeepSeek Harness（DSH，可选）**：启用后，在微信发 `/dsh <任务>` 调用本机 DSH，普通消息继续走 agy。配置和 Web 侧栏归组步骤见 [DSH 接入](docs/personal-install.md#dsh-接入可选)。
+
+同一个微信账号同一时间只能跑一个桥接。agy 示例默认把微信登录信息保存在项目的 `state/`，可独立运行。
 
 ## 项目结构
 

@@ -91,6 +91,37 @@ AGY_CWD=$HOME node index.mjs     # 首次会显示二维码，用微信扫
 
 未验证：语音附件、`.ppt`、视频/音频生成。
 
+### DSH 接入（可选）
+
+1. 先安装并配置本机 DeepSeek Harness，建好用于微信任务的目录。如果希望会话在 Web 侧栏归组，先在 DSH Web 把同一个目录添加为工作区。
+2. 在启动桥接的环境中设置下列变量。使用 launchd 时，把需要的变量加到 plist 的 `EnvironmentVariables`。
+
+| 变量 | 用途 |
+|---|---|
+| `DSH_CWD` | 启用 `/dsh` 并指定新会话的绝对工作目录 |
+| `DSH_BIN` | DSH CLI 路径，默认取 PATH 中的 `dsh` |
+| `DSH_LAUNCHER` | 可选，现有管理脚本的绝对路径，桥接通过它执行 `<脚本> dsh headless`。设置后优先于 `DSH_BIN`，适用于需沿用脚本配置的 `DSH_HOME` 的安装 |
+| `DSH_PATCH` | 可选，headless 配置补丁的绝对路径。可在此启用凭据服务并选择模型路由，凭据由 DSH 保管 |
+| `DSH_LEGACY_CWD` | 仅用于迁移早期只保存会话 ID 的记录，值为这些旧会话原来的工作目录 |
+
+3. 在相同环境里先用 `dsh headless --json "只回复 OK"` 验证模型和凭据。使用启动脚本或补丁时，带上对应脚本和 `--patch`。然后启动桥接，在微信发 `/dsh 只回复 OK`。
+
+`/dsh <任务>` 支持文字及多轮接续，`/dsh new` 重置微信端的 DSH 上下文。已有会话按记录里的原目录继续执行。普通消息仍走 agy。
+
+**将会话归入 Web 侧栏工作区**。在 DSH Web profile 的 `cordis.patch.yml` 现有 YAML 列表末尾追加以下配置，把两个绝对路径换成实际路径。插件和桥接应使用同一份示例目录及同一套 DSH 会话存储。添加后重启 DSH Web 和桥接。
+
+```yaml
+- insert:
+    - id: weixin-clawbot-workspace
+      name: /ABS/WEIXIN-AGY-BRIDGE/dsh-web-workspace.mjs
+      config:
+        workspacePath: /ABS/DSH-WORKSPACE
+```
+
+- `workspacePath` 使用 DSH Web 注册的实际目录路径，与 `DSH_CWD` 指向同一目录。插件通过 Web 进程的工作区注册服务登记微信会话。符合该目录的当前微信会话及后续新会话会在侧栏归组。
+- 未加载插件时，DSH 仍可回复，会话可能显示为「未分组」。保持 DSH Web 与桥接使用同一用户可访问的状态目录。
+- 实测组合为 macOS 上的 DSH `0.2.1-rc.2`。Web 归组依赖该版本的工作区插件接口，升级 DSH 后请重新验证。项目的 `state/`、部署凭据和使用中的本机 profile 补丁应留在本机。
+
 ## 3. 常驻运行（macOS launchd）
 
 保存为 `~/Library/LaunchAgents/com.example.weixin-agy-bridge.plist`，把 `/ABS/...` 换成实际绝对路径（`which node` 查 node 路径）：

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { saveAttachment, convertForAgy } from "./attach.mjs";
 import { createRouter } from "./commands.mjs";
+import { handleDsh } from "./dsh.mjs";
 
 // SDK 默认把登录状态写到 ~/.openclaw；这里改成项目自己的 state/ 目录，与 OpenClaw 完全无关
 // （必须在加载 SDK 之前设置；已显式设置 OPENCLAW_STATE_DIR 的话尊重它）
@@ -87,6 +88,9 @@ const agent = {
       let text = req.text?.trim() ?? "";
       // 斜杠命令：agy 的 print 模式只支持一部分，其余由桥接实现或友好拒绝
       let run = {};
+      if (req.media && /^\/dsh(?:\s|$)/i.test(text)) {
+        return { text: "/dsh 当前只接收文字任务，请单独发送指令。" };
+      }
       if (text.startsWith("/") && !req.media) {
         let r;
         try {
@@ -95,6 +99,7 @@ const agent = {
           console.error("[cmd] 出错:", e.message);
           return { text: `命令执行出错：${e.message}` };
         }
+        if (r?.dshTask !== undefined) return { text: await handleDsh(id, r.dshTask) };
         if (r?.reply !== undefined) return { text: r.reply };
         if (r?.send) {
           try {

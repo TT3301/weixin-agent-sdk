@@ -43,6 +43,7 @@ export const HELP = `微信斜杠命令（桥接 + agy）
 【会话】
 /new（/clear /reset）开启新对话
 /resume [会话ID] 查看当前会话，或切换到某个会话
+/dsh <任务> 调用本机 DSH；/dsh new 开启新的 DSH 对话
 【设置（按微信用户保存，重启后保留）】
 /model [名称|default] [提示] 查看/切换模型；带提示则只用该模型跑这一条
 /effort [low|medium|high] 切换当前模型系列的推理档位（档位内置在模型名里）
@@ -101,6 +102,9 @@ export function createRouter({ agyBin, cwd, defaultModel }) {
     switch (name) {
       case "help":
         return { reply: HELP };
+
+      case "dsh":
+        return { dshTask: rest };
 
       case "new": {
         const had = id in sessions;
